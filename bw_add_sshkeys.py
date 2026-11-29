@@ -10,6 +10,8 @@ import os
 import subprocess
 from typing import Any
 
+_DEFAULT_FOLDER = object()
+
 
 def get_session(session: str) -> str:
     """
@@ -70,21 +72,35 @@ def get_folders(session: str, foldername: str) -> str:
     raise RuntimeError('"%s" folder not found' % foldername)
 
 
-def folder_items(session: str, folder_id: str) -> list[dict[str, Any]]:
+def get_ssh_items(session: str, folder_id: str, is_default: bool) -> list[dict[str, Any]]:
     """
-    Function to return items from a folder
+    Function to return SSH key items, optionally only from a folder
     """
-    logging.debug("Folder ID: %s", folder_id)
 
-    proc_items = subprocess.run(
-        ["bw", "list", "items", "--folderid", folder_id, "--session", session],
-        stdout=subprocess.PIPE,
-        universal_newlines=True,
-        check=True,
-        encoding="utf-8",
-    )
+    if is_default:
+        proc_items = subprocess.run(
+            ["bw", "list", "items", "--session", session],
+            stdout=subprocess.PIPE,
+            universal_newlines=True,
+            check=True,
+            encoding="utf-8",
+        )
+    else:
+        logging.debug("Folder ID: %s", folder_id)
+        proc_items = subprocess.run(
+            ["bw", "list", "items", "--folderid", folder_id, "--session", session],
+            stdout=subprocess.PIPE,
+            universal_newlines=True,
+            check=True,
+            encoding="utf-8",
+        )
 
-    data: list[dict[str, Any]] = json.loads(proc_items.stdout)
+    data: list[dict[str, Any]] = [
+        item for item in json.loads(proc_items.stdout)
+        if 
+            item['type'] == 5 or 
+            'folderId' in item and item['folderId'] == folder_id
+    ]
 
     return data
 
@@ -109,7 +125,7 @@ def add_ssh_keys(
 
         private_key_pw = ""
 
-        if "fields" in item:
+        if "fields" in item and item['type'] != 5:
             try:
                 private_key_pw = [
                     k["value"] for k in item["fields"] if k["name"] == pwkeyname
@@ -127,6 +143,9 @@ def add_ssh_keys(
 
 
 def fetch_key(session: str, item: dict[str, Any], keyname: str) -> str:
+    if item['type'] == 5:
+        logging.info('It\'s of native SSH key type')
+        return item['sshKey']['privateKey']
     if "fields" in item and "attachments" in item:
         logging.debug(
             "Item %s has custom fields and attachments - searching for %s",
@@ -251,7 +270,7 @@ if __name__ == "__main__":
         parser.add_argument(
             "-f",
             "--foldername",
-            default="ssh-agent",
+            default=_DEFAULT_FOLDER,
             help="folder name to use to search for SSH keys",
         )
         parser.add_argument(
@@ -294,11 +313,15 @@ if __name__ == "__main__":
             session = get_session(args.session)
             logging.debug("Session = %s", session)
 
+            if args.foldername is _DEFAULT_FOLDER:
+                foldername = "ssh-agent"
+            else:
+                foldername = args.foldername
             logging.info("Getting folder list")
-            folder_id = get_folders(session, args.foldername)
+            folder_id = get_folders(session, foldername)
 
-            logging.info("Getting folder items")
-            items = folder_items(session, folder_id)
+            logging.info("Getting SSH key items")
+            items = get_ssh_items(session, folder_id, args.foldername is _DEFAULT_FOLDER)
 
             logging.info("Attempting to add keys to ssh-agent")
             add_ssh_keys(session, items, args.customfield, args.passphrasefield)
